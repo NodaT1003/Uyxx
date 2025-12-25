@@ -1,0 +1,287 @@
+import discord
+from discord import app_commands
+from discord.ext import commands
+import os
+from dotenv import load_dotenv
+
+# --- 設定 ---
+load_dotenv() 
+
+BOT_TOKEN = os.getenv("DISCORD_BOT_TOKEN")
+# --- 設定 ---
+try:
+    GUILD_ID = int(os.getenv("DISCORD_GUILD_ID", "0"))
+    ROLE_ID_TO_REMOVE = int(os.getenv("DISCORD_ROLE_ID_TO_REMOVE", "YOUR_ROLE_ID_HERE"))
+    AGREEMENT_CHANNEL_ID = int(os.getenv("DISCORD_AGREEMENT_CHANNEL_ID", "YOUR_CHANNEL_ID_HERE"))
+    USAGE_CHANNEL_ID = int(os.getenv("DISCORD_USAGE_CHANNEL_ID", "YOUR_USAGE_CHANNEL_ID_HERE")) 
+except ValueError:
+    print("エラー: ロールID、チャンネルID、ギルドIDのいずれかが無効です。有効な数値IDを指定してください。")
+    exit()
+
+# --- 利用規約のテキスト ---
+TERMS_OF_SERVICE = """
+====================
+サーバー利用規約
+====================
+
+1.  **はじめに**
+    このサーバーを利用するすべてのユーザーは、本規約に同意したものとみなします。
+    規約に違反した場合、警告やキック、BAN（追放）などの措置を取ることがあります。
+
+2.  **禁止事項**
+    - 他のユーザーへの誹謗中傷、脅迫、嫌がらせ、ストーキング行為。
+    - 人種、性別、宗教、性的指向などに基づく差別的な発言や行為。
+    - スパム行為、サーバーの招待リンクの無許可な宣伝。
+    - 過度なメンション、荒らし行為と判断される連続投稿。
+    - NSFW（Not Safe For Work）コンテンツの投稿（指定されたチャンネル以外）。
+    - 個人情報（自分または他人の）の投稿。
+    - 著作権を侵害するコンテンツの共有。
+    - チート、ハッキング、不正なソフトウェアの使用または配布。
+    - その他、公序良俗に反する行為や法律、Discordの利用規約に違反する行為。
+
+3.  **ボイスチャンネルの利用**
+    - ボイスチャンネル内での暴言や大声、不快な音の再生は控えてください。
+    - 長時間の無言放置はご遠慮ください（AFKチャンネルがある場合は除く）。
+    - 録音・配信を行う場合は、参加者全員の許可を得てください。
+
+4.  **ロールとチャンネルアクセス**
+    - サーバー参加時に一時的なロールが付与されます。本規約に同意することで、このロールが解除され、他のチャンネルにアクセスできるようになります。
+    - 特定のロールは、申請や活動に応じて付与される場合があります。
+
+5.  **免責事項**
+    - サーバー内でのユーザー間のトラブルについて、運営は可能な範囲で仲介しますが、最終的な責任は負いかねます。
+    - サーバーのメンテナンスや障害により、一時的に利用できなくなる場合があります。
+
+6.  **規約の変更**
+    - 本規約は、サーバー運営の判断により、予告なく変更される場合があります。
+    - 変更があった場合は、アナウンスチャンネル等でお知らせします。
+
+**上記すべての項目を読み、理解し、同意いただける場合は、「利用規約に同意する」ボタンを押してください。**
+"""
+
+# --- 同意ボタンを持つ永続View ---
+class AgreementView(discord.ui.View):
+    def __init__(self, role_id_to_remove: int):
+        super().__init__(timeout=None) 
+        self.role_id = role_id_to_remove
+        self.agree_button.custom_id = f"persistent_agreement_view:agree_remove_{role_id_to_remove}"
+
+    @discord.ui.button(label="利用規約に同意する", style=discord.ButtonStyle.success)
+    async def agree_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not interaction.guild or not isinstance(interaction.user, discord.Member):
+             await interaction.response.send_message("サーバー内のメンバーではないため、操作を実行できません。", ephemeral=True)
+             return
+
+        member = interaction.user
+        role_to_remove = interaction.guild.get_role(self.role_id)
+
+        if role_to_remove is None:
+            print(f"[エラー] ロールID {self.role_id} がサーバー {interaction.guild.name} に見つかりません。")
+            await interaction.response.send_message("エラー：対象のロールが見つかりません。サーバー管理者に連絡してください。", ephemeral=True)
+            return
+
+        # ロールをすでに持っていないか確認
+        if role_to_remove not in member.roles:
+            await interaction.response.send_message(f"すでに利用規約に同意しているか、または「{role_to_remove.name}」ロールを所有していません。", ephemeral=True)
+        else:
+            try:
+                # ロールを解除する
+                await member.remove_roles(role_to_remove, reason="利用規約に同意")
+
+                # --- 成功メッセージを更新 ---
+                usage_channel = interaction.guild.get_channel(USAGE_CHANNEL_ID)
+                if usage_channel and isinstance(usage_channel, discord.TextChannel):
+                     success_message = f"利用規約への同意ありがとうございます。{usage_channel.mention} へ移動してください。"
+                else:
+                     # チャンネルが見つからなかった場合の代替メッセージ
+                     success_message = "利用規約への同意ありがとうございます！他のチャンネルへ移動してください。（チャンネルが見つかりませんでした）"
+                     print(f"[警告] USAGE_CHANNEL_ID ({USAGE_CHANNEL_ID}) のチャンネルが見つからないか、テキストチャンネルではありません。")
+
+                await interaction.response.send_message(success_message, ephemeral=True)
+
+            except discord.Forbidden:
+                print(f"[エラー] Botにロール「{role_to_remove.name}」(ID: {self.role_id}) を解除する権限がありません。サーバー: {interaction.guild.name}")
+                await interaction.response.send_message("エラー：Botにロールを解除する権限がありません。サーバー管理者に連絡してください。", ephemeral=True)
+            except discord.HTTPException as e:
+                print(f"[エラー] ロールの解除中に予期せぬエラーが発生しました: {e}")
+                await interaction.response.send_message("エラーが発生し、ロールを解除できませんでした。時間をおいて試すか、管理者に連絡してください。", ephemeral=True)
+
+# --- Bot本体 ---
+intents = discord.Intents.default()
+intents.members = True
+intents.message_content = True 
+
+bot = commands.Bot(command_prefix="!", intents=intents) 
+
+@bot.event
+async def on_ready():
+    print(f'{bot.user.name} としてログインしました')
+    print(f'解除対象ロールID: {ROLE_ID_TO_REMOVE}')
+    print(f'同意チャンネルID: {AGREEMENT_CHANNEL_ID}')
+    print(f'使い方チャンネルID: {USAGE_CHANNEL_ID}') 
+    if GUILD_ID != 0:
+        print(f'ターゲットギルドID: {GUILD_ID}')
+
+    # --- 重要: 永続ViewをBotに登録 ---
+    bot.add_view(AgreementView(role_id_to_remove=ROLE_ID_TO_REMOVE))
+    print("永続的な同意ボタンViewを登録しました。")
+
+    # --- スラッシュコマンドの同期 ---
+    try:
+        if GUILD_ID != 0:
+            guild_object = discord.Object(id=GUILD_ID)
+            synced = await bot.tree.sync(guild=guild_object) 
+        else:
+            synced = await bot.tree.sync()
+    except Exception as e:
+        print(f"コマンドの同期中にエラーが発生しました: {e}")
+
+# --- メンバー参加時のイベントハンドラ ---
+@bot.event
+async def on_member_join(member: discord.Member):
+    """
+    新しいメンバーがサーバーに参加した際に呼び出されます。
+    指定されたロールを付与します。
+    """
+    guild = member.guild
+    role_to_assign = guild.get_role(ROLE_ID_TO_REMOVE) 
+
+    if role_to_assign is None:
+        print(f"[エラー] on_member_join: ロールID {ROLE_ID_TO_REMOVE} がサーバー {guild.name} に見つかりません。新規参加者にロールを付与できません。")
+        return
+
+    # Bot自身の権限チェック
+    bot_member = guild.get_member(bot.user.id)
+    if bot_member is None or not any(r.position > role_to_assign.position for r in bot_member.roles):
+         print(f"[エラー] on_member_join: Botにロール「{role_to_assign.name}」(ID: {ROLE_ID_TO_REMOVE}) を付与するための権限がありません。Botのロールが対象ロールより上位にあるか確認してください。サーバー: {guild.name}")
+         return
+
+    try:
+        # ロールを付与する
+        await member.add_roles(role_to_assign, reason="サーバー参加時、利用規約同意前のロール付与")
+
+    except discord.Forbidden:
+        print(f"[エラー] on_member_join: Botにロール「{role_to_assign.name}」(ID: {ROLE_ID_TO_REMOVE}) を付与する権限がありません。サーバー: {guild.name}")
+    except discord.HTTPException as e:
+        print(f"[エラー] on_member_join: ロールの付与中に予期せぬHTTPエラーが発生しました: {e}")
+    except Exception as general_e:
+        print(f"[エラー] on_member_join: 予期せぬエラーが発生しました: {general_e}")
+
+
+# --- スラッシュコマンドの定義 ---
+@bot.tree.command(name="setup_agreement", description="利用規約メッセージ(Embed)と同意ボタンを指定チャンネルに送信します。")
+@app_commands.default_permissions(administrator=True) 
+async def setup_agreement_slash(interaction: discord.Interaction):
+    """利用規約メッセージ(Embed)と同意ボタンを指定されたチャンネルに送信します。"""
+    target_channel = bot.get_channel(AGREEMENT_CHANNEL_ID)
+
+    if target_channel is None:
+        await interaction.response.send_message(
+            f"エラー: 指定されたチャンネル (ID: {AGREEMENT_CHANNEL_ID}) が見つかりません。",
+            ephemeral=True 
+        )
+        return
+
+    if not isinstance(target_channel, discord.TextChannel):
+         await interaction.response.send_message(
+             f"エラー: 指定されたID ({AGREEMENT_CHANNEL_ID}) はテキストチャンネルではありません。",
+             ephemeral=True
+         )
+         return
+
+    # --- Embedを作成 ---
+    embed = discord.Embed(
+        title="利用規約",
+        description=TERMS_OF_SERVICE, 
+        color=discord.Color.blue() # Embedの色 (任意)
+    )
+    if len(TERMS_OF_SERVICE) > 4096:
+         await interaction.response.send_message(
+             "エラー: 利用規約のテキストが長すぎます（4096文字以下にする必要があります）。テキストを短縮してください。",
+             ephemeral=True
+         )
+         print("[エラー] TERMS_OF_SERVICEが4096文字を超えています。")
+         return
+
+    # Embedと一緒に送信するメッセージ本文 
+    intro_message = f"**本サーバーを利用するに当たり、以下の利用規約を読み同意する必要があります。\n同意することで他のチャンネルにアクセスできるようになります。**"
+
+    # Viewインスタンスを作成
+    view = AgreementView(role_id_to_remove=ROLE_ID_TO_REMOVE)
+
+    try:
+        await target_channel.send(content=intro_message, embed=embed, view=view)
+        await interaction.response.send_message(
+            f"{target_channel.mention} に利用規約メッセージを送信しました。",
+            ephemeral=True 
+        )
+    except discord.Forbidden:
+         print(f"[エラー] Botにはチャンネル {target_channel.name} (ID: {AGREEMENT_CHANNEL_ID}) へのメッセージ送信権限がありません。")
+         await interaction.response.send_message(
+             f"エラー: Botには {target_channel.mention} にメッセージを送信する権限がありません。",
+             ephemeral=True
+         )
+    except discord.HTTPException as e:
+        print(f"[エラー] Embedメッセージ送信中にHTTPエラーが発生しました: {e}")
+        try:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    f"エラー: Embedメッセージの送信中に問題が発生しました: {e}",
+                    ephemeral=True
+                )
+        except discord.InteractionResponded:
+             try:
+                 await interaction.followup.send("Embedメッセージ送信中にエラーが発生しましたが、応答済みでした。", ephemeral=True)
+             except Exception as followup_error:
+                 print(f"[エラー] Followup送信中にさらにエラー: {followup_error}")
+
+
+# --- スラッシュコマンドのエラーハンドラ  ---
+@bot.tree.error
+async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
+    if isinstance(error, app_commands.CommandNotFound):
+        return
+    elif isinstance(error, app_commands.MissingPermissions):
+        if not interaction.response.is_done():
+            await interaction.response.send_message("このコマンドを実行する権限がありません。", ephemeral=True)
+        else:
+            await interaction.followup.send("このコマンドを実行する権限がありません。", ephemeral=True)
+    elif isinstance(error, app_commands.BotMissingPermissions):
+         if not interaction.response.is_done():
+             await interaction.response.send_message("Botに必要な権限がありません。", ephemeral=True)
+         else:
+             await interaction.followup.send("Botに必要な権限がありません。", ephemeral=True)
+    elif isinstance(error, app_commands.CommandOnCooldown):
+         if not interaction.response.is_done():
+             await interaction.response.send_message(f"コマンドはクールダウン中です。{error.retry_after:.2f}秒後にお試しください。", ephemeral=True)
+         else:
+             await interaction.followup.send(f"コマンドはクールダウン中です。{error.retry_after:.2f}秒後にお試しください。", ephemeral=True)
+    else:
+        print(f"[エラー] スラッシュコマンド '{interaction.command.name if interaction.command else '不明'}' で予期せぬエラー: {error}")
+        if not interaction.response.is_done():
+            await interaction.response.send_message("コマンドの実行中に予期しないエラーが発生しました。", ephemeral=True)
+        else:
+            try:
+                await interaction.followup.send("コマンドの実行中に予期しないエラーが発生しました。", ephemeral=True)
+            except Exception as followup_error:
+                 print(f"[エラー] エラーハンドラでのFollowup送信中にさらにエラー: {followup_error}")
+
+
+# --- Botの実行 ---
+if BOT_TOKEN is None:
+    print("エラー: Botトークンが設定されていません。環境変数 DISCORD_BOT_TOKEN を設定してください。")
+elif str(ROLE_ID_TO_REMOVE) == "YOUR_ROLE_ID_HERE" or str(AGREEMENT_CHANNEL_ID) == "YOUR_CHANNEL_ID_HERE" or str(USAGE_CHANNEL_ID) == "YOUR_USAGE_CHANNEL_ID_HERE": # ★ 新しい設定項目のチェック
+    print("エラー: ロールIDまたはチャンネルIDが 'YOUR_..._HERE' のままです。有効なIDを設定してください。")
+elif ROLE_ID_TO_REMOVE == 0 or AGREEMENT_CHANNEL_ID == 0 or USAGE_CHANNEL_ID == 0: 
+    print("エラー: ロールIDまたはチャンネルIDが 0 です。有効なIDを設定してください。")
+else:
+    try:
+        bot.run(BOT_TOKEN)
+    except discord.LoginFailure:
+        print("[エラー] Botトークンが無効です。正しいトークンを設定してください。")
+    except discord.PrivilegedIntentsRequired:
+         print("[エラー] Intentsが有効になっていません。")
+         print("1. Discord Developer Portal (https://discord.com/developers/applications) であなたのBotを選択します。")
+         print("2. Botページの 'Privileged Gateway Intents' セクションにある 'SERVER MEMBERS INTENT' をオンにしてください。")
+    except Exception as e:
+        print(f"[エラー] Botの実行中に予期せぬエラーが発生しました: {e}")
